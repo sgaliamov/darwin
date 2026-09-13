@@ -278,6 +278,187 @@ mod tests {
         assert_that!(genomes.iter().filter(|g| **g == vec![3, 4]).count()).is_equal_to(1);
     }
 
+    /// Identity transformation preserves ordinary seeding with or without mutation.
+    #[test]
+    fn seed_with_identity_matches_seed() {
+        for seed_mutation in [0, 2] {
+            let config = Config {
+                pools: 2,
+                population_size: 4,
+                ranges: vec![vec![(0, 9); 2]],
+                seed: vec![vec![1, 2], vec![1, 2]],
+                seed_mutation,
+                ..Default::default()
+            };
+            let mutants = vec![vec![1, 2], vec![3, 4], vec![3, 4], vec![5, 6]];
+            let mut plain = seed_ga(config.clone(), SeedMutator::new(mutants.clone()));
+            let mut transformed = seed_ga(config, SeedMutator::new(mutants));
+
+            plain.seed();
+            transformed.seed_with(std::convert::identity);
+
+            for (plain, transformed) in plain.pools().iter().zip(transformed.pools().iter()) {
+                assert_eq!(
+                    plain
+                        .individuals
+                        .iter()
+                        .map(|ind| &ind.genome)
+                        .collect_vec(),
+                    transformed
+                        .individuals
+                        .iter()
+                        .map(|ind| &ind.genome)
+                        .collect_vec()
+                );
+                assert_eq!(
+                    plain.diversity().to_bits(),
+                    transformed.diversity().to_bits()
+                );
+            }
+        }
+    }
+
+    /// Disabled seed mutation inserts transformed genomes without mutating config.
+    #[test]
+    fn seed_with_transforms_config_seeds_without_mutation() {
+        let config = Config {
+            pools: 1,
+            population_size: 4,
+            ranges: vec![vec![(0, 9); 2]],
+            seed: vec![vec![1, 2], vec![3, 4]],
+            ..Default::default()
+        };
+        let mut ga = seed_ga(config, SeedMutator::new(vec![vec![9, 9]]));
+        let mut imported = Vec::new();
+
+        ga.seed_with(|mut genome| {
+            imported.push(genome.clone());
+            genome.reverse();
+            genome
+        });
+
+        assert_eq!(imported, vec![vec![1, 2], vec![3, 4]]);
+        assert_eq!(
+            ga.pools()[0]
+                .individuals
+                .iter()
+                .map(|ind| ind.genome.clone())
+                .sorted()
+                .collect_vec(),
+            vec![vec![2, 1], vec![4, 3]]
+        );
+
+        ga.seed();
+        assert_eq!(
+            ga.pools()[0]
+                .individuals
+                .iter()
+                .map(|ind| ind.genome.clone())
+                .sorted()
+                .collect_vec(),
+            imported
+        );
+    }
+
+    /// Mutators receive transformed parents and still exclude unchanged parents.
+    #[test]
+    fn seed_with_transforms_before_seed_mutation() {
+        let config = Config {
+            pools: 1,
+            population_size: 4,
+            ranges: vec![vec![(0, 9); 2]],
+            seed: vec![vec![1, 2], vec![3, 4]],
+            seed_mutation: 1,
+            ..Default::default()
+        };
+        let mut ga = GeneticAlgorithm::new(
+            config,
+            seed_generator_one,
+            |ind: &Individual<i64, ()>, _: &Context<'_, i64, (), ()>| {
+                assert!(ind.genome == vec![2, 1] || ind.genome == vec![4, 3]);
+                vec![ind.genome.clone(), vec![ind.genome[0] + 5, ind.genome[1]]]
+            },
+            NoopCrossover,
+            seed_eval,
+            NoopCallback,
+        );
+        let mut calls = 0;
+
+        ga.seed_with(|mut genome| {
+            calls += 1;
+            genome.reverse();
+            genome
+        });
+
+        assert_eq!(calls, 2);
+        assert_eq!(
+            ga.pools()[0]
+                .individuals
+                .iter()
+                .map(|ind| ind.genome.clone())
+                .sorted()
+                .collect_vec(),
+            vec![vec![7, 1], vec![9, 3]]
+        );
+    }
+
+    /// Transformation happens for every imported genome before global deduplication.
+    #[test]
+    fn seed_with_dedups_transformed_seeds() {
+        let config = Config {
+            pools: 2,
+            population_size: 4,
+            ranges: vec![vec![(0, 9); 2]],
+            seed: vec![vec![1, 2], vec![3, 4], vec![1, 2]],
+            ..Default::default()
+        };
+        let mut ga = seed_ga(config, SeedMutator::new(vec![]));
+        let mut calls = 0;
+
+        ga.seed_with(|_| {
+            calls += 1;
+            vec![5, 6]
+        });
+
+        assert_eq!(calls, 3);
+        assert_eq!(
+            ga.pools()
+                .iter()
+                .flat_map(|pool| pool.individuals.iter().map(|ind| ind.genome.clone()))
+                .collect_vec(),
+            vec![vec![5, 6]]
+        );
+    }
+
+    /// Invalid transformed genomes are rejected before insertion.
+    #[test]
+    #[should_panic(expected = "seed genome length mismatch: expected 2, got 1")]
+    fn seed_with_rejects_transformed_length_without_mutation() {
+        let config = Config {
+            ranges: vec![vec![(0, 9); 2]],
+            seed: vec![vec![1, 2]],
+            ..Default::default()
+        };
+        let mut ga = seed_ga(config, SeedMutator::new(vec![]));
+
+        ga.seed_with(|_| vec![1]);
+    }
+
+    /// Seed mutation cannot hide an invalid transformed genome length.
+    #[test]
+    #[should_panic(expected = "seed genome length mismatch: expected 2, got 3")]
+    fn seed_with_rejects_transformed_length_before_mutation() {
+        let config = Config {
+            ranges: vec![vec![(0, 9); 2]],
+            seed: vec![vec![1, 2]],
+            seed_mutation: 1,
+            ..Default::default()
+        };
+        let mut ga = seed_ga(config, SeedMutator::new(vec![vec![3, 4]]));
+
+        ga.seed_with(|_| vec![1, 2, 3]);
+    }
+
     /// noise_factor: diversity/stagnation pressure correctly scales mutation noise.
     #[test]
     fn noise_factor_with_stagnation() {
