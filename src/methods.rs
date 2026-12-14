@@ -95,6 +95,16 @@ where
         GaState: Clone,
         G: Hash + DeserializeOwned,
     {
+        self.seed_with(std::convert::identity);
+    }
+
+    /// Transform imported genomes before optional seed mutation and deduplication.
+    /// Dumps take priority over `config.seed` and skip seed mutation.
+    pub fn seed_with(&mut self, mut transform: impl FnMut(Vec<G>) -> Vec<G>)
+    where
+        GaState: Clone,
+        G: Hash + DeserializeOwned,
+    {
         let genome_len = self.flat_genome_ranges.len();
 
         if let Some(genomes) = self
@@ -103,7 +113,15 @@ where
             .as_deref()
             .and_then(|path| load_dump(path, genome_len))
         {
-            self.reseed(genomes.into_iter().collect::<FxHashSet<_>>());
+            let seeds = genomes
+                .into_iter()
+                .map(|genome| {
+                    let genome = transform(genome);
+                    Self::assert_seed_len(&genome, genome_len);
+                    genome
+                })
+                .collect::<FxHashSet<_>>();
+            self.reseed(seeds);
             return;
         }
 
@@ -127,6 +145,8 @@ where
         let mut seeds = FxHashSet::default();
 
         for genome in self.config.seed.iter().cloned() {
+            Self::assert_seed_len(&genome, genome_len);
+            let genome = transform(genome);
             Self::assert_seed_len(&genome, genome_len);
 
             if self.config.seed_mutation == 0 {

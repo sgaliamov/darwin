@@ -189,7 +189,7 @@ where $g$ = current generation, $G$ = `max_generation`. Actual mutation amplitud
 │  ┌──────┐ ┌──────┐     ┌──────┐     │
 │  │Pool 0│ │Pool 1│ ... │Pool N│     │
 │  └──┬───┘ └──┬───┘     └──┬───┘     │
-│     │        │             │        │
+│     │        │            │         │
 │  Each generation per pool:          │
 │  1. Mutate top individuals          │
 │  2. Crossover (tournament select)   │

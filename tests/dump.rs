@@ -11,12 +11,16 @@ mod tests {
     use spectral::prelude::*;
     use std::path::{Path, PathBuf};
 
-    /// Unique temp path per test; removed on drop.
+    /// Unique project-local dump path per test; removed on drop.
     struct TempDump(PathBuf);
 
     impl TempDump {
         fn new(name: &str) -> Self {
-            Self(std::env::temp_dir().join(format!("darwin-dump-{name}-{}", std::process::id())))
+            Self(
+                std::env::current_dir()
+                    .unwrap()
+                    .join(format!("darwin-dump-{name}-{}", std::process::id())),
+            )
         }
         fn path(&self) -> &Path {
             &self.0
@@ -152,6 +156,56 @@ mod tests {
         assert_that!(seeded.contains(&dumped[0])).is_true();
         assert_that!(seeded.contains(&dumped[1])).is_true();
         assert_that!(seeded.contains(&vec![50, 50, 50, 50])).is_false();
+    }
+
+    /// Only dumped genomes are transformed, then deduplicated without seed mutation.
+    #[test]
+    fn seed_with_transforms_dump_with_precedence_and_no_mutation() {
+        let dump = TempDump::new("transform");
+        let dumped = vec![vec![7i64, 7, 7, 7], vec![3, 3, 3, 3], vec![7, 7, 7, 7]];
+        save_dump(dump.path(), &dumped).unwrap();
+
+        let mut cfg = config(&dump);
+        cfg.seed = vec![vec![50, 50, 50, 50]];
+        cfg.seed_mutation = 5;
+        let ranges: Vec<_> = cfg.ranges.iter().flatten().cloned().collect();
+        let mut ga = GeneticAlgorithm::new(
+            cfg,
+            DefaultGenerator::new(&ranges),
+            |_: &Individual<i64, ()>, _: &Context<'_, i64, (), ()>| -> Vec<Vec<i64>> {
+                panic!("dump imports must skip seed mutation");
+            },
+            NoopCrossover,
+            sphere,
+            NoopCallback,
+        );
+        let mut imported = Vec::new();
+
+        ga.seed_with(|genome| {
+            imported.push(genome);
+            vec![4, 5, 6, 7]
+        });
+
+        assert_eq!(imported, dumped);
+        assert_eq!(
+            ga.pools()
+                .iter()
+                .flat_map(|pool| pool.individuals.iter().map(|ind| ind.genome.clone()))
+                .collect::<Vec<_>>(),
+            vec![vec![4, 5, 6, 7]]
+        );
+        assert_eq!(load_dump::<i64>(dump.path(), 4), Some(dumped));
+    }
+
+    /// Dump transforms must preserve the configured genome length.
+    #[test]
+    #[should_panic(expected = "seed genome length mismatch: expected 4, got 3")]
+    fn seed_with_rejects_transformed_dump_length() {
+        let dump = TempDump::new("transform-length");
+        save_dump(dump.path(), &[vec![1i64, 2, 3, 4]]).unwrap();
+        let mut ga = build_ga(config(&dump), NoopCallback);
+
+        ga.seed_with(|_| vec![1, 2, 3]);
     }
 
     /// Genome length mismatch → dump ignored, config.seed used.
